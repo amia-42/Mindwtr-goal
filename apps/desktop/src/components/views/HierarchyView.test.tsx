@@ -32,6 +32,12 @@ const renderView = () => render(
 
 const canvas = () => document.querySelector('[data-hierarchy-canvas]');
 
+const pickOption = (value: string) => {
+    const option = screen.getAllByRole('option').find((element) => element.getAttribute('data-value') === value);
+    if (!option) throw new Error(`Missing option ${value}`);
+    fireEvent.click(option);
+};
+
 describe('HierarchyView', () => {
     beforeEach(() => {
         useUiStore.setState({ setEditingTaskId: vi.fn() });
@@ -109,5 +115,101 @@ describe('HierarchyView', () => {
             'First task',
             'Second task',
         ]);
+    });
+
+    it('orders top-level tasks by recursive subtask count by default', () => {
+        seedTasks([
+            makeTask({ id: 'small', title: 'Small root', links: { parents: [], children: ['small-child'] } }),
+            makeTask({ id: 'small-child', title: 'Small child', links: { parents: ['small'], children: [] } }),
+            makeTask({ id: 'big', title: 'Big root', links: { parents: [], children: ['big-child'] } }),
+            makeTask({ id: 'big-child', title: 'Big child', links: { parents: ['big'], children: ['big-leaf'] } }),
+            makeTask({ id: 'big-leaf', title: 'Big leaf', links: { parents: ['big-child'], children: [] } }),
+        ]);
+
+        renderView();
+        fireEvent.change(screen.getByRole('combobox'), { target: { value: '__all__' } });
+
+        const text = canvas()?.textContent ?? '';
+        expect(text.indexOf('Big root')).toBeGreaterThanOrEqual(0);
+        expect(text.indexOf('Big root')).toBeLessThan(text.indexOf('Small root'));
+        expect(text).toContain('2 subtasks');
+        expect(text).toContain('1 subtask');
+    });
+
+    it('sorts top-level tasks when a sort field is chosen', () => {
+        seedTasks([
+            makeTask({
+                id: 'zeta',
+                title: 'Zeta root',
+                dueDate: '2026-01-05',
+                links: { parents: [], children: ['zeta-child'] },
+            }),
+            makeTask({ id: 'zeta-child', title: 'Zeta child', links: { parents: ['zeta'], children: [] } }),
+            makeTask({
+                id: 'alpha',
+                title: 'Alpha root',
+                dueDate: '2026-03-05',
+                links: { parents: [], children: ['alpha-child'] },
+            }),
+            makeTask({ id: 'alpha-child', title: 'Alpha child', links: { parents: ['alpha'], children: ['alpha-leaf'] } }),
+            makeTask({ id: 'alpha-leaf', title: 'Alpha leaf', links: { parents: ['alpha-child'], children: [] } }),
+        ]);
+
+        renderView();
+        fireEvent.change(screen.getByRole('combobox'), { target: { value: '__all__' } });
+
+        expect((canvas()?.textContent ?? '').indexOf('Alpha root')).toBeLessThan(
+            (canvas()?.textContent ?? '').indexOf('Zeta root'),
+        );
+
+        fireEvent.click(screen.getByRole('combobox', { name: 'Sort' }));
+        pickOption('due');
+
+        expect((canvas()?.textContent ?? '').indexOf('Zeta root')).toBeLessThan(
+            (canvas()?.textContent ?? '').indexOf('Alpha root'),
+        );
+    });
+
+    it('groups top-level tasks by the chosen axis', () => {
+        const projects = [
+            { id: 'work', title: 'Work' },
+            { id: 'home', title: 'Personal' },
+        ] as unknown as TaskStoreState['projects'];
+        seedTasks([
+            makeTask({ id: 'launch', title: 'Launch app', projectId: 'work', links: { parents: [], children: ['docs'] } }),
+            makeTask({ id: 'docs', title: 'Write docs', projectId: 'work', links: { parents: ['launch'], children: [] } }),
+            makeTask({ id: 'taxes', title: 'Pay taxes', projectId: 'home', links: { parents: [], children: ['receipts'] } }),
+            makeTask({ id: 'receipts', title: 'Collect receipts', projectId: 'home', links: { parents: ['taxes'], children: [] } }),
+        ]);
+        useTaskStore.setState({ _allProjects: projects, projects });
+
+        renderView();
+        fireEvent.change(screen.getByRole('combobox'), { target: { value: '__all__' } });
+        fireEvent.click(screen.getByRole('combobox', { name: 'Group' }));
+        pickOption('project');
+
+        const text = canvas()?.textContent ?? '';
+        expect(text.indexOf('Work')).toBeGreaterThanOrEqual(0);
+        expect(text.indexOf('Personal')).toBeGreaterThanOrEqual(0);
+        expect(text.indexOf('Work')).toBeLessThan(text.indexOf('Launch app'));
+        expect(text.indexOf('Personal')).toBeLessThan(text.indexOf('Pay taxes'));
+    });
+
+    it('keeps the chosen sort and grouping for the next visit', () => {
+        seedTasks([
+            makeTask({ id: 'launch', title: 'Launch app', links: { parents: [], children: ['docs'] } }),
+            makeTask({ id: 'docs', title: 'Write docs', links: { parents: ['launch'], children: [] } }),
+        ]);
+
+        const first = renderView();
+        fireEvent.change(screen.getByRole('combobox'), { target: { value: '__all__' } });
+        fireEvent.click(screen.getByRole('combobox', { name: 'Group' }));
+        pickOption('area');
+        first.unmount();
+
+        renderView();
+
+        expect(screen.getByRole('combobox', { name: 'Group' })).toHaveTextContent('Area');
+        expect(screen.getByRole('combobox', { name: 'Sort' })).toHaveTextContent('Most subtasks');
     });
 });
