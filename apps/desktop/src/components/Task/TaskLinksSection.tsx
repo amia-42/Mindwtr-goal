@@ -6,15 +6,48 @@ import {
     collectLinkedIds,
     getLinkedChildIds,
     getLinkedParentIds,
+    sortTasksBySavedPreference,
     tFallback,
     useTaskStore,
+    type SortField,
+    type Task,
 } from '@mindwtr/core';
+import { usePersistedViewState } from '../../hooks/usePersistedViewState';
 import { cn } from '../../lib/utils';
 import { useUiStore } from '../../store/ui-store';
+import { FOCUS_AXES, groupTasks, sanitizeAxis, type TaskGroupAxis } from '../views/list/next-grouping';
+import { ViewControls } from '../views/list/ViewControls';
 
 type TaskLinkPickerDirection = 'parent' | 'child';
 
 const PICKER_RESULT_LIMIT = 100;
+const PICKER_VIEW_STATE_STORAGE_KEY = 'mindwtr:task-links-picker:v1';
+const PICKER_SORT_OPTIONS: readonly SortField[] = ['title', 'due', 'start', 'priority', 'created', 'created-desc'];
+
+interface TaskLinkPickerViewState {
+    sortBy: SortField;
+    groupBy: TaskGroupAxis;
+}
+
+const DEFAULT_PICKER_SORT_BY: SortField = 'title';
+
+const DEFAULT_PICKER_VIEW_STATE: TaskLinkPickerViewState = {
+    sortBy: DEFAULT_PICKER_SORT_BY,
+    groupBy: 'none',
+};
+
+const sanitizePickerViewState = (value: unknown, fallback: TaskLinkPickerViewState): TaskLinkPickerViewState => {
+    const record = value && typeof value === 'object' && !Array.isArray(value)
+        ? value as Partial<Record<keyof TaskLinkPickerViewState, unknown>>
+        : {};
+    const sortBy = PICKER_SORT_OPTIONS.includes(record.sortBy as SortField)
+        ? record.sortBy as SortField
+        : fallback.sortBy;
+    return {
+        sortBy,
+        groupBy: sanitizeAxis(FOCUS_AXES, record.groupBy, fallback.groupBy),
+    };
+};
 
 const linkFailureLabel = (t: (key: string) => string, reason: 'missing' | 'deleted' | 'self' | 'cycle'): string => {
     if (reason === 'self') return tFallback(t, 'task.links.self', 'A task cannot be linked to itself');
@@ -33,6 +66,14 @@ export function TaskLinksSection({ taskId, t }: TaskLinksSectionProps) {
     const batchUpdateTasks = useTaskStore((state) => state.batchUpdateTasks);
     const addTask = useTaskStore((state) => state.addTask);
     const showToast = useUiStore((state) => state.showToast);
+    const areas = useTaskStore((state) => state.areas);
+    const projects = useTaskStore((state) => state.projects);
+    const theme = useTaskStore((state) => state.settings?.theme);
+    const [pickerViewState, setPickerViewState] = usePersistedViewState(
+        PICKER_VIEW_STATE_STORAGE_KEY,
+        DEFAULT_PICKER_VIEW_STATE,
+        sanitizePickerViewState,
+    );
     const [pickerDirection, setPickerDirection] = useState<TaskLinkPickerDirection | null>(null);
     const [query, setQuery] = useState('');
     const [childTitle, setChildTitle] = useState('');
@@ -50,6 +91,11 @@ export function TaskLinksSection({ taskId, t }: TaskLinksSectionProps) {
     const parentIds = task ? getLinkedParentIds(linkIndex, task.id) : [];
     const childIds = task ? getLinkedChildIds(linkIndex, task.id) : [];
 
+    const projectMap = useMemo(
+        () => new Map(projects.map((project) => [project.id, project])),
+        [projects],
+    );
+
     const pickerCandidates = useMemo(() => {
         if (!task || !pickerDirection) return [];
         const excluded = new Set<string>([task.id]);
@@ -61,12 +107,23 @@ export function TaskLinksSection({ taskId, t }: TaskLinksSectionProps) {
             for (const id of collectLinkedIds(linkIndex, task.id, 'parent')) excluded.add(id);
         }
         const needle = query.trim().toLowerCase();
-        return allTasks
+        const matches = allTasks
             .filter((candidate) => !candidate.deletedAt && !candidate.purgedAt && !excluded.has(candidate.id))
-            .filter((candidate) => !needle || candidate.title.toLowerCase().includes(needle))
-            .sort((left, right) => left.title.localeCompare(right.title))
-            .slice(0, PICKER_RESULT_LIMIT);
-    }, [allTasks, childIds, linkIndex, parentIds, pickerDirection, query, task]);
+            .filter((candidate) => !needle || candidate.title.toLowerCase().includes(needle));
+        const sorted = sortTasksBySavedPreference(matches, pickerViewState.sortBy, { projects });
+        return sorted.slice(0, PICKER_RESULT_LIMIT);
+    }, [allTasks, childIds, linkIndex, parentIds, pickerDirection, pickerViewState.sortBy, projects, query, task]);
+
+    const pickerGroups = useMemo(
+        () => groupTasks(pickerViewState.groupBy, {
+            tasks: pickerCandidates,
+            areas,
+            projectMap,
+            t,
+            theme,
+        }),
+        [areas, pickerCandidates, pickerViewState.groupBy, projectMap, t, theme],
+    );
 
     useEffect(() => {
         if (!pickerDirection) return;
@@ -82,6 +139,25 @@ export function TaskLinksSection({ taskId, t }: TaskLinksSectionProps) {
     }, [pickerDirection]);
 
     if (!task || !taskId) return null;
+
+    const renderPickerOption = (candidate: Task) => (
+        <li key={candidate.id}>
+            <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handlePick(candidate.id)}
+                className={cn(
+                    'flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-sm text-popover-foreground transition-colors hover:bg-muted/40 disabled:opacity-60',
+                    'focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/40',
+                )}
+            >
+                <span className="min-w-0 truncate">{candidate.title}</span>
+                <span className="shrink-0 text-[10px] uppercase tracking-wide text-muted-foreground">
+                    {t(`status.${candidate.status}`)}
+                </span>
+            </button>
+        </li>
+    );
 
     const applyLink = async (
         direction: TaskLinkPickerDirection,
@@ -275,29 +351,39 @@ export function TaskLinksSection({ taskId, t }: TaskLinksSectionProps) {
                                 className="min-w-0 flex-1 bg-transparent text-sm text-foreground placeholder:text-muted-foreground focus:outline-none"
                             />
                         </div>
+                        <div className="flex items-center justify-end border-b border-border px-3 py-1.5">
+                            <ViewControls
+                                sortBy={pickerViewState.sortBy}
+                                defaultSortBy={DEFAULT_PICKER_SORT_BY}
+                                sortByOptions={PICKER_SORT_OPTIONS}
+                                onChangeSortBy={(nextSortBy) => setPickerViewState((current) => ({ ...current, sortBy: nextSortBy }))}
+                                groupBy={pickerViewState.groupBy}
+                                defaultGroupBy="none"
+                                groupByOptions={FOCUS_AXES}
+                                onChangeGroupBy={(nextGroupBy) => setPickerViewState((current) => ({ ...current, groupBy: nextGroupBy }))}
+                                t={t}
+                            />
+                        </div>
                         <ul className="min-h-0 flex-1 overflow-y-auto py-1">
                             {pickerCandidates.length === 0 ? (
                                 <li className="px-3 py-6 text-center text-xs text-muted-foreground">
                                     {tFallback(t, 'common.noMatches', 'No matches')}
                                 </li>
-                            ) : pickerCandidates.map((candidate) => (
-                                <li key={candidate.id}>
-                                    <button
-                                        type="button"
-                                        disabled={busy}
-                                        onClick={() => void handlePick(candidate.id)}
-                                        className={cn(
-                                            'flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-sm text-popover-foreground transition-colors hover:bg-muted/40 disabled:opacity-60',
-                                            'focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/40',
-                                        )}
-                                    >
-                                        <span className="min-w-0 truncate">{candidate.title}</span>
-                                        <span className="shrink-0 text-[10px] uppercase tracking-wide text-muted-foreground">
-                                            {t(`status.${candidate.status}`)}
-                                        </span>
-                                    </button>
-                                </li>
-                            ))}
+                            ) : pickerViewState.groupBy === 'none' ? (
+                                pickerCandidates.map(renderPickerOption)
+                            ) : (
+                                pickerGroups.map((group) => (
+                                    <li key={group.id} className="pb-1">
+                                        <div className="flex items-center justify-between gap-2 px-3 pb-0.5 pt-2 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+                                            <span className="min-w-0 truncate">{group.title}</span>
+                                            <span className="shrink-0 tabular-nums">{group.tasks.length}</span>
+                                        </div>
+                                        <ul>
+                                            {group.tasks.map(renderPickerOption)}
+                                        </ul>
+                                    </li>
+                                ))
+                            )}
                         </ul>
                     </div>
                 </div>
