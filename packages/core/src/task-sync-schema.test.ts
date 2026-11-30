@@ -78,6 +78,24 @@ describe('Task sync schema contract', () => {
         expect(Object.keys(mapped).sort()).toEqual(sorted(fieldNames));
     });
 
+    it('round-trips task hierarchy links through SQLite columns and reload', () => {
+        const task = { ...TASK_SYNC_SCHEMA_FIXTURE, deletedAt: undefined, purgedAt: undefined };
+        const values = taskToSqliteRow(task);
+        const row = Object.fromEntries(TASK_SQLITE_COLUMNS.map((column, index) => [column, values[index]]));
+        expect(JSON.parse(String(row.links))).toEqual(TASK_SYNC_SCHEMA_FIXTURE.links);
+        expect(mapSqliteTaskRow(row).links).toEqual(TASK_SYNC_SCHEMA_FIXTURE.links);
+        expect(normalizeTaskForContentComparison(mapSqliteTaskRow(row)).links)
+            .toEqual(normalizeTaskForContentComparison(task).links);
+
+        const withoutLinks = { ...task, links: undefined };
+        const bareValues = taskToSqliteRow(withoutLinks);
+        const bareRow = Object.fromEntries(
+            TASK_SQLITE_COLUMNS.map((column, index) => [column, bareValues[index]]),
+        );
+        expect(bareRow.links).toBeNull();
+        expect(mapSqliteTaskRow(bareRow).links).toBeUndefined();
+    });
+
     it.each(['inherit', 'send', 'skip', 'start', 'due'] as const)('round-trips %s reminder policy through SQLite and a sync document', (reminderPolicy) => {
         const task = { ...TASK_SYNC_SCHEMA_FIXTURE, deletedAt: undefined, purgedAt: undefined, reminderPolicy };
         const values = taskToSqliteRow(task);

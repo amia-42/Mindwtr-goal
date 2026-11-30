@@ -8351,6 +8351,10 @@ mod tests {
                 "someday": "someday-books",
                 "future-scope": "future-heading"
             },
+            "links": {
+                "parents": ["task-full-parent"],
+                "children": ["task-full-child"]
+            },
             "areaId": "area-1",
             "order": 17,
             "boardOrder": 4,
@@ -8478,6 +8482,7 @@ mod tests {
             "projectId",
             "sectionId",
             "viewSectionIds",
+            "links",
             "areaId",
             "order",
             "boardOrder",
