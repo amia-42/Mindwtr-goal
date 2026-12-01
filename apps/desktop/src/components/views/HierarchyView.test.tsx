@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useTaskStore, type Task } from '@mindwtr/core';
 
@@ -7,6 +7,9 @@ import { LanguageProvider } from '../../contexts/language-context';
 import { useUiStore } from '../../store/ui-store';
 
 type TaskStoreState = ReturnType<typeof useTaskStore.getState>;
+
+type BatchUpdate = { id: string; updates: Partial<Task> };
+type LinkMock = ReturnType<typeof vi.fn>;
 
 const makeTask = (overrides: Partial<Task> & Pick<Task, 'id' | 'title'>): Task => ({
     status: 'next',
@@ -22,6 +25,28 @@ const seedTasks = (tasks: Task[]) => {
         _allTasks: tasks,
         projects: [] as unknown as TaskStoreState['projects'],
     });
+};
+
+const seedLinkMocks = (): { batchUpdateTasks: LinkMock; addTask: LinkMock } => {
+    const batchUpdateTasks = vi.fn(async () => ({ success: true }));
+    const addTask = vi.fn(async (title: string) => {
+        const created = makeTask({ id: `created-${title}`, title });
+        useTaskStore.setState((state) => ({ _allTasks: [...state._allTasks, created] }));
+        return { success: true, id: created.id };
+    });
+    useTaskStore.setState({
+        batchUpdateTasks: batchUpdateTasks as unknown as TaskStoreState['batchUpdateTasks'],
+        addTask: addTask as unknown as TaskStoreState['addTask'],
+    });
+    return {
+        batchUpdateTasks: batchUpdateTasks as unknown as LinkMock,
+        addTask: addTask as unknown as LinkMock,
+    };
+};
+
+const lastBatch = (batchUpdateTasks: LinkMock): BatchUpdate[] => {
+    const calls = batchUpdateTasks.mock.calls as unknown as Array<[BatchUpdate[]]>;
+    return calls.length > 0 ? calls[calls.length - 1][0] : [];
 };
 
 const renderView = () => render(
@@ -211,5 +236,88 @@ describe('HierarchyView', () => {
 
         expect(screen.getByRole('combobox', { name: 'Group' })).toHaveTextContent('Area');
         expect(screen.getByRole('combobox', { name: 'Sort' })).toHaveTextContent('Most subtasks');
+    });
+
+    it('opens a context menu with hierarchy actions', () => {
+        seedTasks([
+            makeTask({ id: 'launch', title: 'Launch app', links: { parents: [], children: ['docs'] } }),
+            makeTask({ id: 'docs', title: 'Write docs', links: { parents: ['launch'], children: [] } }),
+        ]);
+
+        renderView();
+        fireEvent.contextMenu(screen.getByRole('button', { name: 'Write docs' }));
+
+        const menu = screen.getByRole('menu', { name: 'Task actions' });
+        expect(within(menu).getAllByRole('menuitem').map((item) => item.textContent?.trim())).toEqual([
+            'Show task graph',
+            'Add subtask',
+            'Add parent task',
+            'Link subtask',
+            'Link parent',
+        ]);
+    });
+
+    it('jumps to the task graph of a contextual task', () => {
+        seedTasks([
+            makeTask({ id: 'launch', title: 'Launch app', links: { parents: [], children: ['docs'] } }),
+            makeTask({ id: 'docs', title: 'Write docs', links: { parents: ['launch'], children: [] } }),
+            makeTask({ id: 'taxes', title: 'Pay taxes', links: { parents: [], children: ['receipts'] } }),
+            makeTask({ id: 'receipts', title: 'Collect receipts', links: { parents: ['taxes'], children: [] } }),
+        ]);
+
+        renderView();
+        fireEvent.change(screen.getByRole('combobox'), { target: { value: '__all__' } });
+        fireEvent.contextMenu(screen.getByRole('button', { name: 'Collect receipts' }));
+        fireEvent.click(screen.getByRole('menuitem', { name: 'Show task graph' }));
+
+        expect(screen.getByRole('combobox')).toHaveValue('taxes');
+        expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+    });
+
+    it('links an existing task as a subtask from the context menu', async () => {
+        const { batchUpdateTasks } = seedLinkMocks();
+        seedTasks([
+            makeTask({ id: 'launch', title: 'Launch app', links: { parents: [], children: ['docs'] } }),
+            makeTask({ id: 'docs', title: 'Write docs', links: { parents: ['launch'], children: [] } }),
+            makeTask({ id: 'polish', title: 'Polish copy' }),
+        ]);
+
+        renderView();
+        fireEvent.contextMenu(screen.getByRole('button', { name: 'Write docs' }));
+        fireEvent.click(screen.getByRole('menuitem', { name: 'Link subtask' }));
+
+        const dialog = screen.getByRole('dialog', { name: 'Choose a subtask' });
+        fireEvent.click(within(dialog).getByRole('button', { name: /Polish copy/ }));
+
+        await waitFor(() => expect(batchUpdateTasks).toHaveBeenCalled());
+        const updates = lastBatch(batchUpdateTasks);
+        expect(updates.find((update) => update.id === 'polish')?.updates.links?.parents).toEqual(['docs']);
+        expect(updates.find((update) => update.id === 'docs')?.updates.links?.children).toEqual(['polish']);
+        await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    });
+
+    it('creates a parent task from the context menu', async () => {
+        const { addTask, batchUpdateTasks } = seedLinkMocks();
+        seedTasks([
+            makeTask({ id: 'launch', title: 'Launch app', links: { parents: [], children: ['docs'] } }),
+            makeTask({ id: 'docs', title: 'Write docs', links: { parents: ['launch'], children: [] } }),
+        ]);
+
+        renderView();
+        fireEvent.contextMenu(screen.getByRole('button', { name: 'Write docs' }));
+        fireEvent.click(screen.getByRole('menuitem', { name: 'Add parent task' }));
+
+        const dialog = screen.getByRole('dialog', { name: 'Add parent task' });
+        fireEvent.change(within(dialog).getByLabelText('New task title'), { target: { value: 'Ship release' } });
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Create' }));
+
+        await waitFor(() => expect(addTask).toHaveBeenCalled());
+        expect(addTask.mock.calls[0][0]).toBe('Ship release');
+        expect(addTask.mock.calls[0][1]).toEqual(expect.objectContaining({ status: 'next' }));
+
+        await waitFor(() => expect(batchUpdateTasks).toHaveBeenCalled());
+        const updates = lastBatch(batchUpdateTasks);
+        expect(updates.find((update) => update.id === 'created-Ship release')?.updates.links?.children).toEqual(['docs']);
+        expect(updates.find((update) => update.id === 'docs')?.updates.links?.parents).toEqual(['launch', 'created-Ship release']);
     });
 });

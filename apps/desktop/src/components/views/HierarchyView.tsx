@@ -1,9 +1,10 @@
-import { useMemo } from 'react';
-import { ArrowUpRight, GitBranch, Layers, ListTree } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { ArrowUpRight, GitBranch, Layers, Link2, ListTree, Network, Plus } from 'lucide-react';
 import {
     buildTaskHierarchyGraph,
     collectHierarchyIds,
     findDefaultHierarchyRoot,
+    findHierarchyTopRoot,
     FOCUS_SORT_OPTIONS,
     getHierarchyAncestorPath,
     layoutTaskHierarchyGraph,
@@ -12,12 +13,16 @@ import {
     useTaskStore,
     type HierarchyLayoutEdge,
     type SortField,
+    type Task,
     type TaskHierarchyLayout,
 } from '@mindwtr/core';
 import { useLanguage } from '../../contexts/language-context';
 import { usePersistedViewState } from '../../hooks/usePersistedViewState';
 import { cn } from '../../lib/utils';
 import { useUiStore } from '../../store/ui-store';
+import { TaskLinkCreateDialog } from '../Task/TaskLinkCreateDialog';
+import { TaskLinkPickerDialog } from '../Task/TaskLinkPickerDialog';
+import { applyTaskLink, type TaskLinkDirection } from '../Task/task-link-actions';
 import { FOCUS_AXES, groupTasks, sanitizeAxis, type TaskGroupAxis } from './list/next-grouping';
 import { ViewControls } from './list/ViewControls';
 
@@ -26,8 +31,20 @@ const HIERARCHY_BLOCK_GAP = 40;
 const HIERARCHY_GROUP_HEADER_HEIGHT = 30;
 const HIERARCHY_BLOCK_CAPTION_HEIGHT = 22;
 const ALL_ROOTS_OPTION = '__all__';
+const MENU_ITEM_CLASS = 'flex w-full items-center gap-2 px-3 py-1.5 text-left text-sm text-popover-foreground transition-colors hover:bg-muted/60 focus:bg-muted/60 focus:outline-none';
 
 type HierarchyViewMode = 'single' | 'all';
+
+type TaskMenuState = {
+    taskId: string;
+    x: number;
+    y: number;
+};
+
+type TaskDialogState = {
+    taskId: string;
+    direction: TaskLinkDirection;
+};
 
 type HierarchyPersistedViewState = {
     rootId: string | null;
@@ -83,6 +100,28 @@ export function HierarchyView() {
         DEFAULT_HIERARCHY_VIEW_STATE,
         sanitizeHierarchyViewState,
     );
+    const [menu, setMenu] = useState<TaskMenuState | null>(null);
+    const [picker, setPicker] = useState<TaskDialogState | null>(null);
+    const [createDialog, setCreateDialog] = useState<TaskDialogState | null>(null);
+    const [linkBusy, setLinkBusy] = useState(false);
+    const menuRef = useRef<HTMLDivElement | null>(null);
+
+    useEffect(() => {
+        if (!menu) return;
+        const handlePointerDown = (event: MouseEvent) => {
+            if (menuRef.current && event.target instanceof Node && menuRef.current.contains(event.target)) return;
+            setMenu(null);
+        };
+        const handleKeyDown = (event: KeyboardEvent) => {
+            if (event.key === 'Escape') setMenu(null);
+        };
+        window.addEventListener('mousedown', handlePointerDown);
+        window.addEventListener('keydown', handleKeyDown);
+        return () => {
+            window.removeEventListener('mousedown', handlePointerDown);
+            window.removeEventListener('keydown', handleKeyDown);
+        };
+    }, [menu]);
 
     const graph = useMemo(() => buildTaskHierarchyGraph(tasks), [tasks]);
     const projectMap = useMemo(
@@ -182,6 +221,39 @@ export function HierarchyView() {
         setViewState((current) => ({ ...current, mode: 'single', rootId: value || null }));
     };
 
+    const openMenu = (taskId: string, x: number, y: number) => {
+        setMenu({
+            taskId,
+            x: Math.max(8, Math.min(x, window.innerWidth - 232)),
+            y: Math.max(8, Math.min(y, window.innerHeight - 208)),
+        });
+    };
+
+    const handleShowTaskGraph = () => {
+        if (!menu) return;
+        const rootId = findHierarchyTopRoot(graph, menu.taskId);
+        setViewState((current) => ({ ...current, mode: 'single', rootId }));
+        setMenu(null);
+    };
+
+    const openLinkPicker = (taskId: string, direction: TaskLinkDirection) => {
+        setMenu(null);
+        setPicker({ taskId, direction });
+    };
+
+    const openCreateDialog = (taskId: string, direction: TaskLinkDirection) => {
+        setMenu(null);
+        setCreateDialog({ taskId, direction });
+    };
+
+    const handlePickLink = async (candidate: Task) => {
+        if (!picker) return;
+        setLinkBusy(true);
+        const linked = await applyTaskLink(t, picker.taskId, candidate.id, picker.direction, 'link');
+        setLinkBusy(false);
+        if (linked) setPicker(null);
+    };
+
     const controlT = (key: string): string => (
         key === 'sort.default'
             ? tFallback(t, 'task.hierarchy.sortBySubtaskCount', 'Most subtasks')
@@ -218,6 +290,10 @@ export function HierarchyView() {
                             key={node.id}
                             className="group absolute"
                             style={{ left: node.x, top: node.y, width: node.width, height: node.height }}
+                            onContextMenu={(event) => {
+                                event.preventDefault();
+                                openMenu(task.id, event.clientX, event.clientY);
+                            }}
                         >
                             <div
                                 className={cn(
@@ -278,7 +354,7 @@ export function HierarchyView() {
                             {tFallback(
                                 t,
                                 'task.hierarchy.description',
-                                'Directed graph of linked tasks. Click a task to make it the root, or open it to edit.',
+                                'Directed graph of linked tasks. Click a task to make it the root, right-click it for more actions, or open it to edit.',
                             )}
                         </p>
                     </div>
@@ -419,6 +495,77 @@ export function HierarchyView() {
                         </span>
                     )}
                 </div>
+                {menu && (
+                    <div
+                        ref={menuRef}
+                        role="menu"
+                        aria-label={tFallback(t, 'task.hierarchy.menu', 'Task actions')}
+                        className="fixed z-50 min-w-[13rem] overflow-hidden rounded-md border border-border bg-popover py-1 shadow-xl"
+                        style={{ left: menu.x, top: menu.y }}
+                        onContextMenu={(event) => event.preventDefault()}
+                    >
+                        <button type="button" role="menuitem" className={MENU_ITEM_CLASS} onClick={handleShowTaskGraph}>
+                            <Network className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
+                            {tFallback(t, 'task.hierarchy.showTaskGraph', 'Show task graph')}
+                        </button>
+                        <div role="separator" className="my-1 h-px bg-border" />
+                        <button
+                            type="button"
+                            role="menuitem"
+                            className={MENU_ITEM_CLASS}
+                            onClick={() => openCreateDialog(menu.taskId, 'child')}
+                        >
+                            <Plus className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
+                            {tFallback(t, 'task.links.addSubtask', 'Add subtask')}
+                        </button>
+                        <button
+                            type="button"
+                            role="menuitem"
+                            className={MENU_ITEM_CLASS}
+                            onClick={() => openCreateDialog(menu.taskId, 'parent')}
+                        >
+                            <Plus className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
+                            {tFallback(t, 'task.links.addParent', 'Add parent task')}
+                        </button>
+                        <div role="separator" className="my-1 h-px bg-border" />
+                        <button
+                            type="button"
+                            role="menuitem"
+                            className={MENU_ITEM_CLASS}
+                            onClick={() => openLinkPicker(menu.taskId, 'child')}
+                        >
+                            <Link2 className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
+                            {tFallback(t, 'task.links.linkChild', 'Link subtask')}
+                        </button>
+                        <button
+                            type="button"
+                            role="menuitem"
+                            className={MENU_ITEM_CLASS}
+                            onClick={() => openLinkPicker(menu.taskId, 'parent')}
+                        >
+                            <Link2 className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
+                            {tFallback(t, 'task.links.linkParent', 'Link parent')}
+                        </button>
+                    </div>
+                )}
+                {picker && (
+                    <TaskLinkPickerDialog
+                        taskId={picker.taskId}
+                        direction={picker.direction}
+                        t={t}
+                        busy={linkBusy}
+                        onSelect={(candidate) => void handlePickLink(candidate)}
+                        onClose={() => setPicker(null)}
+                    />
+                )}
+                {createDialog && (
+                    <TaskLinkCreateDialog
+                        taskId={createDialog.taskId}
+                        direction={createDialog.direction}
+                        t={t}
+                        onClose={() => setCreateDialog(null)}
+                    />
+                )}
             </div>
         </div>
     );
