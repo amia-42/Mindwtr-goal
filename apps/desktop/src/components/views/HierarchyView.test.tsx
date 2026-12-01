@@ -65,7 +65,7 @@ const pickOption = (value: string) => {
 
 describe('HierarchyView', () => {
     beforeEach(() => {
-        useUiStore.setState({ setEditingTaskId: vi.fn() });
+        useUiStore.setState({ setEditingTaskId: vi.fn(), editingTaskId: null });
         seedTasks([]);
         window.localStorage.clear();
     });
@@ -85,7 +85,7 @@ describe('HierarchyView', () => {
         expect(canvas()).not.toBeNull();
     });
 
-    it('drills into a task when its node is clicked', () => {
+    it('drills into a task when its node is clicked', async () => {
         seedTasks([
             makeTask({ id: 'launch', title: 'Launch app', links: { parents: [], children: ['docs'] } }),
             makeTask({ id: 'docs', title: 'Write docs', links: { parents: ['launch'], children: [] } }),
@@ -94,7 +94,7 @@ describe('HierarchyView', () => {
         renderView();
         fireEvent.click(screen.getByRole('button', { name: 'Write docs' }));
 
-        expect(screen.getByRole('combobox')).toHaveValue('docs');
+        await waitFor(() => expect(screen.getByRole('combobox')).toHaveValue('docs'));
         expect(screen.getByText(/Showing/)).toBeInTheDocument();
     });
 
@@ -250,6 +250,23 @@ describe('HierarchyView', () => {
         fireEvent.doubleClick(screen.getByRole('button', { name: 'Write docs' }));
 
         expect(setEditingTaskId).toHaveBeenCalledWith('docs');
+    });
+
+    it('opens the task editor dialog inside the hierarchy view', async () => {
+        useUiStore.setState({
+            setEditingTaskId: (value: string | null) => useUiStore.setState({ editingTaskId: value }),
+        });
+        seedTasks([
+            makeTask({ id: 'launch', title: 'Launch app', links: { parents: [], children: ['docs'] } }),
+            makeTask({ id: 'docs', title: 'Write docs', links: { parents: ['launch'], children: [] } }),
+        ]);
+
+        renderView();
+        fireEvent.doubleClick(screen.getByRole('button', { name: 'Write docs' }));
+
+        await waitFor(() => expect(useUiStore.getState().editingTaskId).toBe('docs'));
+        const dialog = await screen.findByRole('dialog', { name: /edit task/i });
+        expect(within(dialog).getByDisplayValue('Write docs')).toBeInTheDocument();
     });
 
     it('opens a context menu with hierarchy actions', () => {

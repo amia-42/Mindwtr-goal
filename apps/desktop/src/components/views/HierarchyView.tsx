@@ -21,6 +21,7 @@ import { useLanguage } from '../../contexts/language-context';
 import { usePersistedViewState } from '../../hooks/usePersistedViewState';
 import { cn } from '../../lib/utils';
 import { useUiStore } from '../../store/ui-store';
+import { TaskItem } from '../TaskItem';
 import { TaskLinkCreateDialog } from '../Task/TaskLinkCreateDialog';
 import { TaskLinkPickerDialog } from '../Task/TaskLinkPickerDialog';
 import { applyTaskLink, type TaskLinkDirection } from '../Task/task-link-actions';
@@ -30,6 +31,7 @@ import { ViewControls } from './list/ViewControls';
 
 const HIERARCHY_VIEW_STATE_STORAGE_KEY = 'mindwtr:view:hierarchy:v1';
 const HIERARCHY_BLOCK_GAP = 40;
+const HIERARCHY_DRILL_DELAY = 220;
 const HIERARCHY_GROUP_HEADER_HEIGHT = 30;
 const HIERARCHY_BLOCK_CAPTION_HEIGHT = 22;
 const ALL_ROOTS_OPTION = '__all__';
@@ -97,6 +99,7 @@ export function HierarchyView() {
     const areas = useTaskStore((state) => state.areas);
     const theme = useTaskStore((state) => state.settings?.theme);
     const setEditingTaskId = useUiStore((state) => state.setEditingTaskId);
+    const editingTaskId = useUiStore((state) => state.editingTaskId);
     const [viewState, setViewState] = usePersistedViewState<HierarchyPersistedViewState>(
         HIERARCHY_VIEW_STATE_STORAGE_KEY,
         DEFAULT_HIERARCHY_VIEW_STATE,
@@ -108,6 +111,11 @@ export function HierarchyView() {
     const [createDialog, setCreateDialog] = useState<TaskDialogState | null>(null);
     const [linkBusy, setLinkBusy] = useState(false);
     const menuRef = useRef<HTMLDivElement | null>(null);
+    const drillTimerRef = useRef<number | null>(null);
+
+    useEffect(() => () => {
+        if (drillTimerRef.current !== null) window.clearTimeout(drillTimerRef.current);
+    }, []);
 
     useEffect(() => {
         if (!menu) return;
@@ -128,6 +136,10 @@ export function HierarchyView() {
 
     const collapsedTasks = useMemo(() => collapseRecurringTasks(tasks), [tasks]);
     const graph = useMemo(() => buildTaskHierarchyGraph(collapsedTasks.tasks), [collapsedTasks]);
+    const editingTask = useMemo(
+        () => (editingTaskId ? tasks.find((task) => task.id === editingTaskId) : undefined),
+        [editingTaskId, tasks],
+    );
     const projectMap = useMemo(
         () => new Map(projects.map((project) => [project.id, project])),
         [projects],
@@ -225,6 +237,22 @@ export function HierarchyView() {
         setViewState((current) => ({ ...current, mode: 'single', rootId: value || null }));
     };
 
+    const handleNodeClick = (taskId: string) => {
+        if (drillTimerRef.current !== null) window.clearTimeout(drillTimerRef.current);
+        drillTimerRef.current = window.setTimeout(() => {
+            drillTimerRef.current = null;
+            handleSelectRoot(taskId);
+        }, HIERARCHY_DRILL_DELAY);
+    };
+
+    const handleNodeDoubleClick = (taskId: string) => {
+        if (drillTimerRef.current !== null) {
+            window.clearTimeout(drillTimerRef.current);
+            drillTimerRef.current = null;
+        }
+        setEditingTaskId(taskId);
+    };
+
     const openMenu = (taskId: string, x: number, y: number) => {
         setMenu({
             taskId,
@@ -299,7 +327,7 @@ export function HierarchyView() {
                                 event.preventDefault();
                                 openMenu(task.id, event.clientX, event.clientY);
                             }}
-                            onDoubleClick={() => setEditingTaskId(task.id)}
+                            onDoubleClick={() => handleNodeDoubleClick(task.id)}
                         >
                             <div
                                 className={cn(
@@ -310,7 +338,7 @@ export function HierarchyView() {
                             >
                                 <button
                                     type="button"
-                                    onClick={() => handleSelectRoot(node.id)}
+                                    onClick={() => handleNodeClick(node.id)}
                                     className="line-clamp-2 text-left text-sm font-medium leading-snug text-foreground hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
                                     title={task.title}
                                 >
@@ -583,6 +611,11 @@ export function HierarchyView() {
                         t={t}
                         onClose={() => setCreateDialog(null)}
                     />
+                )}
+                {editingTask && (
+                    <div className="hidden" aria-hidden="true" data-hierarchy-editor-host>
+                        <TaskItem task={editingTask} editorPresentation="modal" showQuickDone={false} showStatusSelect={false} />
+                    </div>
                 )}
             </div>
         </div>
