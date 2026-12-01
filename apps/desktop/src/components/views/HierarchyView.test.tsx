@@ -238,6 +238,20 @@ describe('HierarchyView', () => {
         expect(screen.getByRole('combobox', { name: 'Sort' })).toHaveTextContent('Most subtasks');
     });
 
+    it('opens the task editor when a node is double-clicked', () => {
+        const setEditingTaskId = vi.fn();
+        useUiStore.setState({ setEditingTaskId });
+        seedTasks([
+            makeTask({ id: 'launch', title: 'Launch app', links: { parents: [], children: ['docs'] } }),
+            makeTask({ id: 'docs', title: 'Write docs', links: { parents: ['launch'], children: [] } }),
+        ]);
+
+        renderView();
+        fireEvent.doubleClick(screen.getByRole('button', { name: 'Write docs' }));
+
+        expect(setEditingTaskId).toHaveBeenCalledWith('docs');
+    });
+
     it('opens a context menu with hierarchy actions', () => {
         seedTasks([
             makeTask({ id: 'launch', title: 'Launch app', links: { parents: [], children: ['docs'] } }),

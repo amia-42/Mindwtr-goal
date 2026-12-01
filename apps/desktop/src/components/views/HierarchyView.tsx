@@ -294,6 +294,7 @@ export function HierarchyView() {
                                 event.preventDefault();
                                 openMenu(task.id, event.clientX, event.clientY);
                             }}
+                            onDoubleClick={() => setEditingTaskId(task.id)}
                         >
                             <div
                                 className={cn(
@@ -354,7 +355,7 @@ export function HierarchyView() {
                             {tFallback(
                                 t,
                                 'task.hierarchy.description',
-                                'Directed graph of linked tasks. Click a task to make it the root, right-click it for more actions, or open it to edit.',
+                                'Directed graph of linked tasks. Click a task to make it the root, right-click it for more actions, or double-click it to open it.',
                             )}
                         </p>
                     </div>
