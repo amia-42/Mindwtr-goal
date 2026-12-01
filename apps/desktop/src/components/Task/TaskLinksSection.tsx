@@ -9,6 +9,7 @@ import {
 } from '@mindwtr/core';
 import { TaskLinkPickerDialog } from './TaskLinkPickerDialog';
 import { applyTaskLink, createLinkedTask, type TaskLinkDirection } from './task-link-actions';
+import { isLinkableTaskStatus, useTaskLinkPickerViewState } from './task-link-preferences';
 
 interface TaskLinksSectionProps {
     taskId?: string;
@@ -17,6 +18,7 @@ interface TaskLinksSectionProps {
 
 export function TaskLinksSection({ taskId, t }: TaskLinksSectionProps) {
     const allTasks = useTaskStore((state) => state._allTasks);
+    const [pickerViewState, setPickerViewState] = useTaskLinkPickerViewState();
     const [pickerDirection, setPickerDirection] = useState<TaskLinkDirection | null>(null);
     const [childTitle, setChildTitle] = useState('');
     const [busy, setBusy] = useState(false);
@@ -26,12 +28,24 @@ export function TaskLinksSection({ taskId, t }: TaskLinksSectionProps) {
         [allTasks, taskId],
     );
     const linkIndex = useMemo(() => buildTaskLinkIndex(allTasks), [allTasks]);
+    const taskById = useMemo(
+        () => new Map(allTasks.map((candidate) => [candidate.id, candidate])),
+        [allTasks],
+    );
     const titleById = useMemo(
         () => new Map(allTasks.map((candidate) => [candidate.id, candidate.title])),
         [allTasks],
     );
-    const parentIds = task ? getLinkedParentIds(linkIndex, task.id) : [];
-    const childIds = task ? getLinkedChildIds(linkIndex, task.id) : [];
+    const isVisibleLinkedId = (id: string): boolean => {
+        const linked = taskById.get(id);
+        if (!linked) return false;
+        return pickerViewState.showCompletedArchived || isLinkableTaskStatus(linked);
+    };
+    const linkedParentIds = task ? getLinkedParentIds(linkIndex, task.id) : [];
+    const linkedChildIds = task ? getLinkedChildIds(linkIndex, task.id) : [];
+    const parentIds = linkedParentIds.filter(isVisibleLinkedId);
+    const childIds = linkedChildIds.filter(isVisibleLinkedId);
+    const hiddenLinkCount = (linkedParentIds.length - parentIds.length) + (linkedChildIds.length - childIds.length);
 
     if (!task || !taskId) return null;
 
@@ -84,9 +98,16 @@ export function TaskLinksSection({ taskId, t }: TaskLinksSectionProps) {
 
     return (
         <div className="space-y-3 border-t border-border pt-3" data-task-links-section>
-            <div className="flex items-center gap-2 text-xs uppercase tracking-wide text-muted-foreground font-semibold">
-                <Link2 className="h-3.5 w-3.5" aria-hidden="true" />
-                {tFallback(t, 'task.links.title', 'Task hierarchy')}
+            <div className="flex items-center justify-between gap-2 text-xs uppercase tracking-wide text-muted-foreground font-semibold">
+                <span className="flex items-center gap-1.5">
+                    <Link2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    {tFallback(t, 'task.links.title', 'Task hierarchy')}
+                </span>
+                {hiddenLinkCount > 0 && (
+                    <span className="text-[10px] font-normal normal-case tracking-normal text-muted-foreground/70">
+                        {hiddenLinkCount} {tFallback(t, 'task.links.hiddenLinks', 'hidden done or archived')}
+                    </span>
+                )}
             </div>
             {groups.map(({ direction, label, ids, Icon, emptyLabel, actionLabel }) => (
                 <div key={direction} className="space-y-1.5">
@@ -158,6 +179,8 @@ export function TaskLinksSection({ taskId, t }: TaskLinksSectionProps) {
                     direction={pickerDirection}
                     t={t}
                     busy={busy}
+                    viewState={pickerViewState}
+                    onChangeViewState={setPickerViewState}
                     onSelect={(candidate) => void handlePick(candidate.id)}
                     onClose={() => setPickerDirection(null)}
                 />

@@ -62,6 +62,7 @@ describe('TaskLinksSection', () => {
         batchUpdateTasks.mockClear();
         addTask.mockClear();
         useUiStore.setState({ showToast: vi.fn() });
+        window.localStorage.clear();
         seedTasks([]);
     });
 
@@ -202,6 +203,38 @@ describe('TaskLinksSection', () => {
         const dialog = screen.getByRole('dialog');
         expect(within(dialog).getByRole('combobox', { name: 'Group' })).toHaveTextContent('Project');
         expect(within(dialog).getByText('Work')).toBeInTheDocument();
+    });
+
+    it('hides done and archived links by default and reveals them on demand', () => {
+        seedTasks([
+            makeTask({ id: 'child-1', title: 'Write changelog' }),
+            makeTask({ id: 'done-1', title: 'Draft notes', status: 'done', links: { parents: ['child-1'], children: [] } }),
+            makeTask({ id: 'archived-1', title: 'Old idea', status: 'archived', links: { parents: ['child-1'], children: [] } }),
+            makeTask({ id: 'free-1', title: 'Unlinked task' }),
+            makeTask({ id: 'free-done-1', title: 'Finished research', status: 'done' }),
+        ]);
+
+        render(<TaskLinksSection taskId="child-1" t={t} />);
+
+        expect(screen.queryByText('Draft notes')).not.toBeInTheDocument();
+        expect(screen.queryByText('Old idea')).not.toBeInTheDocument();
+        expect(screen.getByText('2 hidden done or archived')).toBeInTheDocument();
+
+        fireEvent.click(screen.getByRole('button', { name: 'Link subtask' }));
+
+        const dialog = screen.getByRole('dialog');
+        expect(within(dialog).queryByText('Finished research')).not.toBeInTheDocument();
+        expect(within(dialog).getByText('Unlinked task')).toBeInTheDocument();
+
+        fireEvent.click(within(dialog).getByLabelText('Show done & archived'));
+
+        expect(within(screen.getByRole('dialog')).getByText('Finished research')).toBeInTheDocument();
+
+        fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+
+        expect(screen.getByText('Draft notes')).toBeInTheDocument();
+        expect(screen.getByText('Old idea')).toBeInTheDocument();
+        expect(screen.queryByText('2 hidden done or archived')).not.toBeInTheDocument();
     });
 
     it('creates a subtask and links it to the current task', async () => {

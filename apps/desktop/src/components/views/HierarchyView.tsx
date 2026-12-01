@@ -23,6 +23,7 @@ import { useUiStore } from '../../store/ui-store';
 import { TaskLinkCreateDialog } from '../Task/TaskLinkCreateDialog';
 import { TaskLinkPickerDialog } from '../Task/TaskLinkPickerDialog';
 import { applyTaskLink, type TaskLinkDirection } from '../Task/task-link-actions';
+import { useTaskLinkPickerViewState } from '../Task/task-link-preferences';
 import { FOCUS_AXES, groupTasks, sanitizeAxis, type TaskGroupAxis } from './list/next-grouping';
 import { ViewControls } from './list/ViewControls';
 
@@ -102,6 +103,7 @@ export function HierarchyView() {
     );
     const [menu, setMenu] = useState<TaskMenuState | null>(null);
     const [picker, setPicker] = useState<TaskDialogState | null>(null);
+    const [pickerViewState, setPickerViewState] = useTaskLinkPickerViewState();
     const [createDialog, setCreateDialog] = useState<TaskDialogState | null>(null);
     const [linkBusy, setLinkBusy] = useState(false);
     const menuRef = useRef<HTMLDivElement | null>(null);
@@ -555,6 +557,8 @@ export function HierarchyView() {
                         direction={picker.direction}
                         t={t}
                         busy={linkBusy}
+                        viewState={pickerViewState}
+                        onChangeViewState={setPickerViewState}
                         onSelect={(candidate) => void handlePickLink(candidate)}
                         onClose={() => setPicker(null)}
                     />

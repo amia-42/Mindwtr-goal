@@ -310,6 +310,30 @@ describe('HierarchyView', () => {
         await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     });
 
+    it('hides done and archived tasks in the picker until they are requested', () => {
+        seedLinkMocks();
+        seedTasks([
+            makeTask({ id: 'docs', title: 'Write docs', links: { parents: [], children: ['draft'] } }),
+            makeTask({ id: 'draft', title: 'Draft outline', links: { parents: ['docs'], children: [] } }),
+            makeTask({ id: 'open', title: 'Open question' }),
+            makeTask({ id: 'done', title: 'Finished research', status: 'done' }),
+            makeTask({ id: 'archived', title: 'Dropped idea', status: 'archived' }),
+        ]);
+
+        renderView();
+        fireEvent.contextMenu(screen.getByRole('button', { name: 'Write docs' }));
+        fireEvent.click(screen.getByRole('menuitem', { name: 'Link subtask' }));
+
+        const dialog = screen.getByRole('dialog', { name: 'Choose a subtask' });
+        expect(within(dialog).queryByText('Finished research')).not.toBeInTheDocument();
+        expect(within(dialog).getByText('Open question')).toBeInTheDocument();
+
+        fireEvent.click(within(dialog).getByLabelText('Show done & archived'));
+
+        expect(within(screen.getByRole('dialog')).getByText('Finished research')).toBeInTheDocument();
+        expect(within(screen.getByRole('dialog')).getByText('Dropped idea')).toBeInTheDocument();
+    });
+
     it('creates a parent task from the context menu', async () => {
         const { addTask, batchUpdateTasks } = seedLinkMocks();
         seedTasks([

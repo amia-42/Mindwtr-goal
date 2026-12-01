@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type Dispatch, type SetStateAction } from 'react';
 import { Search, X } from 'lucide-react';
 import {
     buildTaskLinkIndex,
@@ -8,63 +8,50 @@ import {
     sortTasksBySavedPreference,
     tFallback,
     useTaskStore,
-    type SortField,
     type Task,
 } from '@mindwtr/core';
-import { usePersistedViewState } from '../../hooks/usePersistedViewState';
 import { cn } from '../../lib/utils';
-import { FOCUS_AXES, groupTasks, sanitizeAxis, type TaskGroupAxis } from '../views/list/next-grouping';
+import { FOCUS_AXES, groupTasks } from '../views/list/next-grouping';
 import { ViewControls } from '../views/list/ViewControls';
 import type { TaskLinkDirection } from './task-link-actions';
+import {
+    DEFAULT_TASK_LINK_PICKER_SORT_BY,
+    isLinkableTaskStatus,
+    TASK_LINK_PICKER_SORT_OPTIONS,
+    useTaskLinkPickerViewState,
+    type TaskLinkPickerViewState,
+} from './task-link-preferences';
 
 const PICKER_RESULT_LIMIT = 100;
-const PICKER_VIEW_STATE_STORAGE_KEY = 'mindwtr:task-links-picker:v1';
-const PICKER_SORT_OPTIONS: readonly SortField[] = ['title', 'due', 'start', 'priority', 'created', 'created-desc'];
-
-interface TaskLinkPickerViewState {
-    sortBy: SortField;
-    groupBy: TaskGroupAxis;
-}
-
-const DEFAULT_PICKER_SORT_BY: SortField = 'title';
-
-const DEFAULT_PICKER_VIEW_STATE: TaskLinkPickerViewState = {
-    sortBy: DEFAULT_PICKER_SORT_BY,
-    groupBy: 'none',
-};
-
-const sanitizePickerViewState = (value: unknown, fallback: TaskLinkPickerViewState): TaskLinkPickerViewState => {
-    const record = value && typeof value === 'object' && !Array.isArray(value)
-        ? value as Partial<Record<keyof TaskLinkPickerViewState, unknown>>
-        : {};
-    const sortBy = PICKER_SORT_OPTIONS.includes(record.sortBy as SortField)
-        ? record.sortBy as SortField
-        : fallback.sortBy;
-    return {
-        sortBy,
-        groupBy: sanitizeAxis(FOCUS_AXES, record.groupBy, fallback.groupBy),
-    };
-};
 
 interface TaskLinkPickerDialogProps {
     taskId: string;
     direction: TaskLinkDirection;
     t: (key: string) => string;
     busy?: boolean;
+    viewState?: TaskLinkPickerViewState;
+    onChangeViewState?: Dispatch<SetStateAction<TaskLinkPickerViewState>>;
     onSelect: (candidate: Task) => void;
     onClose: () => void;
 }
 
-export function TaskLinkPickerDialog({ taskId, direction, t, busy = false, onSelect, onClose }: TaskLinkPickerDialogProps) {
+export function TaskLinkPickerDialog({
+    taskId,
+    direction,
+    t,
+    busy = false,
+    viewState,
+    onChangeViewState,
+    onSelect,
+    onClose,
+}: TaskLinkPickerDialogProps) {
     const allTasks = useTaskStore((state) => state._allTasks);
     const areas = useTaskStore((state) => state.areas);
     const projects = useTaskStore((state) => state.projects);
     const theme = useTaskStore((state) => state.settings?.theme);
-    const [pickerViewState, setPickerViewState] = usePersistedViewState(
-        PICKER_VIEW_STATE_STORAGE_KEY,
-        DEFAULT_PICKER_VIEW_STATE,
-        sanitizePickerViewState,
-    );
+    const [internalViewState, setInternalViewState] = useTaskLinkPickerViewState();
+    const pickerViewState = viewState ?? internalViewState;
+    const setPickerViewState = onChangeViewState ?? setInternalViewState;
     const [query, setQuery] = useState('');
 
     const linkIndex = useMemo(() => buildTaskLinkIndex(allTasks), [allTasks]);
@@ -88,10 +75,22 @@ export function TaskLinkPickerDialog({ taskId, direction, t, busy = false, onSel
         const needle = query.trim().toLowerCase();
         const matches = allTasks
             .filter((candidate) => !candidate.deletedAt && !candidate.purgedAt && !excluded.has(candidate.id))
+            .filter((candidate) => pickerViewState.showCompletedArchived || isLinkableTaskStatus(candidate))
             .filter((candidate) => !needle || candidate.title.toLowerCase().includes(needle));
         const sorted = sortTasksBySavedPreference(matches, pickerViewState.sortBy, { projects });
         return sorted.slice(0, PICKER_RESULT_LIMIT);
-    }, [allTasks, childIds, direction, linkIndex, parentIds, pickerViewState.sortBy, projects, query, taskId]);
+    }, [
+        allTasks,
+        childIds,
+        direction,
+        linkIndex,
+        parentIds,
+        pickerViewState.showCompletedArchived,
+        pickerViewState.sortBy,
+        projects,
+        query,
+        taskId,
+    ]);
 
     const pickerGroups = useMemo(
         () => groupTasks(pickerViewState.groupBy, {
@@ -172,11 +171,23 @@ export function TaskLinkPickerDialog({ taskId, direction, t, busy = false, onSel
                         className="min-w-0 flex-1 bg-transparent text-sm text-foreground placeholder:text-muted-foreground focus:outline-none"
                     />
                 </div>
-                <div className="flex items-center justify-end border-b border-border px-3 py-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-3 py-1.5">
+                    <label className="flex items-center gap-1.5 text-[10px] text-muted-foreground">
+                        <input
+                            type="checkbox"
+                            checked={pickerViewState.showCompletedArchived}
+                            onChange={(event) => {
+                                const checked = event.target.checked;
+                                setPickerViewState((current) => ({ ...current, showCompletedArchived: checked }));
+                            }}
+                            className="h-3 w-3 rounded border-border accent-primary"
+                        />
+                        {tFallback(t, 'task.links.showCompletedArchived', 'Show done & archived')}
+                    </label>
                     <ViewControls
                         sortBy={pickerViewState.sortBy}
-                        defaultSortBy={DEFAULT_PICKER_SORT_BY}
-                        sortByOptions={PICKER_SORT_OPTIONS}
+                        defaultSortBy={DEFAULT_TASK_LINK_PICKER_SORT_BY}
+                        sortByOptions={TASK_LINK_PICKER_SORT_OPTIONS}
                         onChangeSortBy={(nextSortBy) => setPickerViewState((current) => ({ ...current, sortBy: nextSortBy }))}
                         groupBy={pickerViewState.groupBy}
                         defaultGroupBy="none"
