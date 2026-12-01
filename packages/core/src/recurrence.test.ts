@@ -3194,6 +3194,19 @@ describe('frozen recurring follow-up projection', () => {
         })).toThrow('Incomplete recurrence candidate');
     });
 
+    it('copies hierarchy links onto the next recurring occurrence', () => {
+        const linked = {
+            ...base,
+            dueDate: '2026-03-07',
+            links: { parents: ['parent-1'], children: ['child-1', 'child-2'] },
+        } as Task;
+        const next = createNextRecurringTask(linked, completedAtIso, 'done');
+        expect(next?.links).toEqual({ parents: ['parent-1'], children: ['child-1', 'child-2'] });
+        expect(next?.links).not.toBe(linked.links);
+        const unlinked = createNextRecurringTask({ ...base, dueDate: '2026-03-07' }, completedAtIso, 'done');
+        expect(unlinked?.links).toBeUndefined();
+    });
+
     it('refuses a missing or single-operand-tampered projection before allocating IDs', () => {
         const task = { ...base, dueDate: '2026-03-07T14:00:00.000Z',
             recurrence: { rule: 'daily', until: '2026-03-08T13:00:00.000Z' } } as Task;

@@ -358,4 +358,74 @@ describe('HierarchyView', () => {
         expect(updates.find((update) => update.id === 'created-Ship release')?.updates.links?.children).toEqual(['docs']);
         expect(updates.find((update) => update.id === 'docs')?.updates.links?.parents).toEqual(['launch', 'created-Ship release']);
     });
+
+    it('shows one node per recurring series with its completed occurrence count', () => {
+        seedTasks([
+            makeTask({ id: 'launch', title: 'Launch app', links: { parents: [], children: ['live'] } }),
+            makeTask({
+                id: 'occ-1',
+                title: 'Weekly review (first)',
+                status: 'done',
+                createdAt: '2026-06-01T00:00:00.000Z',
+                updatedAt: '2026-06-01T00:00:00.000Z',
+                recurrence: { rule: 'weekly', seriesId: 'review-series' },
+                links: { parents: ['launch'], children: [] },
+            }),
+            makeTask({
+                id: 'occ-2',
+                title: 'Weekly review (second)',
+                status: 'done',
+                createdAt: '2026-06-08T00:00:00.000Z',
+                updatedAt: '2026-06-08T00:00:00.000Z',
+                recurrence: { rule: 'weekly', seriesId: 'review-series' },
+                links: { parents: ['launch'], children: [] },
+            }),
+            makeTask({
+                id: 'live',
+                title: 'Weekly review (live)',
+                createdAt: '2026-06-15T00:00:00.000Z',
+                updatedAt: '2026-06-15T00:00:00.000Z',
+                recurrence: { rule: 'weekly', seriesId: 'review-series' },
+                links: { parents: ['launch'], children: [] },
+            }),
+        ]);
+
+        renderView();
+
+        expect(screen.getByRole('button', { name: 'Weekly review (live)' })).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'Weekly review (first)' })).not.toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'Weekly review (second)' })).not.toBeInTheDocument();
+        expect(screen.getByLabelText('Completed times: 2')).toBeInTheDocument();
+    });
+
+    it('lists a recurring series once in the picker', () => {
+        seedLinkMocks();
+        seedTasks([
+            makeTask({ id: 'docs', title: 'Write docs', links: { parents: [], children: ['draft'] } }),
+            makeTask({ id: 'draft', title: 'Draft outline', links: { parents: ['docs'], children: [] } }),
+            makeTask({
+                id: 'occ-done',
+                title: 'Weekly review (done)',
+                status: 'done',
+                createdAt: '2026-06-01T00:00:00.000Z',
+                updatedAt: '2026-06-01T00:00:00.000Z',
+                recurrence: { rule: 'weekly', seriesId: 'review-series' },
+            }),
+            makeTask({
+                id: 'occ-live',
+                title: 'Weekly review (live)',
+                createdAt: '2026-06-08T00:00:00.000Z',
+                updatedAt: '2026-06-08T00:00:00.000Z',
+                recurrence: { rule: 'weekly', seriesId: 'review-series' },
+            }),
+        ]);
+
+        renderView();
+        fireEvent.contextMenu(screen.getByRole('button', { name: 'Write docs' }));
+        fireEvent.click(screen.getByRole('menuitem', { name: 'Link subtask' }));
+
+        const dialog = screen.getByRole('dialog', { name: 'Choose a subtask' });
+        expect(within(dialog).getByText('Weekly review (live)')).toBeInTheDocument();
+        expect(within(dialog).queryByText('Weekly review (done)')).not.toBeInTheDocument();
+    });
 });

@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowUpRight, GitBranch, Layers, Link2, ListTree, Network, Plus } from 'lucide-react';
+import { ArrowUpRight, GitBranch, Layers, Link2, ListTree, Network, Plus, Repeat } from 'lucide-react';
 import {
     buildTaskHierarchyGraph,
+    collapseRecurringTasks,
     collectHierarchyIds,
     findDefaultHierarchyRoot,
     findHierarchyTopRoot,
@@ -125,7 +126,8 @@ export function HierarchyView() {
         };
     }, [menu]);
 
-    const graph = useMemo(() => buildTaskHierarchyGraph(tasks), [tasks]);
+    const collapsedTasks = useMemo(() => collapseRecurringTasks(tasks), [tasks]);
+    const graph = useMemo(() => buildTaskHierarchyGraph(collapsedTasks.tasks), [collapsedTasks]);
     const projectMap = useMemo(
         () => new Map(projects.map((project) => [project.id, project])),
         [projects],
@@ -287,6 +289,7 @@ export function HierarchyView() {
                     const task = graph.nodes.get(node.id)?.task;
                     if (!task) return null;
                     const projectName = task.projectId ? projectNameById.get(task.projectId) : undefined;
+                    const completedCount = collapsedTasks.completedCountByKeeperId.get(task.id) ?? 0;
                     return (
                         <div
                             key={node.id}
@@ -318,6 +321,16 @@ export function HierarchyView() {
                                         <span className={cn('h-1.5 w-1.5 shrink-0 rounded-full', STATUS_DOT_CLASS[task.status] ?? 'bg-slate-400')} />
                                         <span className="truncate">{t(`status.${task.status}`)}</span>
                                     </span>
+                                    {completedCount > 0 && (
+                                        <span
+                                            className="inline-flex shrink-0 items-center gap-0.5 rounded bg-muted/60 px-1 text-[10px] font-medium text-muted-foreground"
+                                            title={`${tFallback(t, 'task.hierarchy.completedTimes', 'Completed times')}: ${completedCount}`}
+                                            aria-label={`${tFallback(t, 'task.hierarchy.completedTimes', 'Completed times')}: ${completedCount}`}
+                                        >
+                                            <Repeat className="h-2.5 w-2.5" aria-hidden="true" />
+                                            {completedCount}
+                                        </span>
+                                    )}
                                     {projectName && (
                                         <span className="max-w-[6rem] truncate text-[10px] text-muted-foreground/80">{projectName}</span>
                                     )}

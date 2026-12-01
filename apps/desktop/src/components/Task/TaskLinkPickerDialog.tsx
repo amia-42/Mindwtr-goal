@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState, type Dispatch, type SetStateAction } from
 import { Search, X } from 'lucide-react';
 import {
     buildTaskLinkIndex,
+    collapseRecurringTasks,
     collectLinkedIds,
     getLinkedChildIds,
     getLinkedParentIds,
@@ -54,9 +55,11 @@ export function TaskLinkPickerDialog({
     const setPickerViewState = onChangeViewState ?? setInternalViewState;
     const [query, setQuery] = useState('');
 
-    const linkIndex = useMemo(() => buildTaskLinkIndex(allTasks), [allTasks]);
-    const parentIds = useMemo(() => getLinkedParentIds(linkIndex, taskId), [linkIndex, taskId]);
-    const childIds = useMemo(() => getLinkedChildIds(linkIndex, taskId), [linkIndex, taskId]);
+    const collapsedTasks = useMemo(() => collapseRecurringTasks(allTasks), [allTasks]);
+    const keeperId = collapsedTasks.keeperIdByTaskId.get(taskId) ?? taskId;
+    const linkIndex = useMemo(() => buildTaskLinkIndex(collapsedTasks.tasks), [collapsedTasks]);
+    const parentIds = useMemo(() => getLinkedParentIds(linkIndex, keeperId), [keeperId, linkIndex]);
+    const childIds = useMemo(() => getLinkedChildIds(linkIndex, keeperId), [keeperId, linkIndex]);
 
     const projectMap = useMemo(
         () => new Map(projects.map((project) => [project.id, project])),
@@ -64,32 +67,32 @@ export function TaskLinkPickerDialog({
     );
 
     const pickerCandidates = useMemo(() => {
-        const excluded = new Set<string>([taskId]);
+        const excluded = new Set<string>([keeperId]);
         if (direction === 'parent') {
             for (const id of parentIds) excluded.add(id);
-            for (const id of collectLinkedIds(linkIndex, taskId, 'child')) excluded.add(id);
+            for (const id of collectLinkedIds(linkIndex, keeperId, 'child')) excluded.add(id);
         } else {
             for (const id of childIds) excluded.add(id);
-            for (const id of collectLinkedIds(linkIndex, taskId, 'parent')) excluded.add(id);
+            for (const id of collectLinkedIds(linkIndex, keeperId, 'parent')) excluded.add(id);
         }
         const needle = query.trim().toLowerCase();
-        const matches = allTasks
+        const matches = collapsedTasks.tasks
             .filter((candidate) => !candidate.deletedAt && !candidate.purgedAt && !excluded.has(candidate.id))
             .filter((candidate) => pickerViewState.showCompletedArchived || isLinkableTaskStatus(candidate))
             .filter((candidate) => !needle || candidate.title.toLowerCase().includes(needle));
         const sorted = sortTasksBySavedPreference(matches, pickerViewState.sortBy, { projects });
         return sorted.slice(0, PICKER_RESULT_LIMIT);
     }, [
-        allTasks,
         childIds,
+        collapsedTasks,
         direction,
+        keeperId,
         linkIndex,
         parentIds,
         pickerViewState.showCompletedArchived,
         pickerViewState.sortBy,
         projects,
         query,
-        taskId,
     ]);
 
     const pickerGroups = useMemo(

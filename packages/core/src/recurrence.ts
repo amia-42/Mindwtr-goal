@@ -2129,6 +2129,9 @@ export function buildNextRecurringTask(
         projectId: task.projectId,
         sectionId: task.sectionId,
         areaId: task.areaId,
+        ...(task.links
+            ? { links: { parents: [...(task.links.parents || [])], children: [...(task.links.children || [])] } }
+            : {}),
         isFocusedToday: false,
         completedAt: undefined,
         cancelledAt: undefined,

@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { ArrowDownToLine, ArrowUpFromLine, Link2, Plus, X } from 'lucide-react';
 import {
     buildTaskLinkIndex,
+    collapseRecurringTasks,
     getLinkedChildIds,
     getLinkedParentIds,
     tFallback,
@@ -27,45 +28,47 @@ export function TaskLinksSection({ taskId, t }: TaskLinksSectionProps) {
         () => (taskId ? allTasks.find((candidate) => candidate.id === taskId) : undefined),
         [allTasks, taskId],
     );
-    const linkIndex = useMemo(() => buildTaskLinkIndex(allTasks), [allTasks]);
+    const collapsedTasks = useMemo(() => collapseRecurringTasks(allTasks), [allTasks]);
+    const seriesTaskId = taskId ? collapsedTasks.keeperIdByTaskId.get(taskId) ?? taskId : taskId;
+    const linkIndex = useMemo(() => buildTaskLinkIndex(collapsedTasks.tasks), [collapsedTasks]);
     const taskById = useMemo(
-        () => new Map(allTasks.map((candidate) => [candidate.id, candidate])),
-        [allTasks],
+        () => new Map(collapsedTasks.tasks.map((candidate) => [candidate.id, candidate])),
+        [collapsedTasks],
     );
     const titleById = useMemo(
-        () => new Map(allTasks.map((candidate) => [candidate.id, candidate.title])),
-        [allTasks],
+        () => new Map(collapsedTasks.tasks.map((candidate) => [candidate.id, candidate.title])),
+        [collapsedTasks],
     );
     const isVisibleLinkedId = (id: string): boolean => {
         const linked = taskById.get(id);
         if (!linked) return false;
         return pickerViewState.showCompletedArchived || isLinkableTaskStatus(linked);
     };
-    const linkedParentIds = task ? getLinkedParentIds(linkIndex, task.id) : [];
-    const linkedChildIds = task ? getLinkedChildIds(linkIndex, task.id) : [];
+    const linkedParentIds = task && seriesTaskId ? getLinkedParentIds(linkIndex, seriesTaskId) : [];
+    const linkedChildIds = task && seriesTaskId ? getLinkedChildIds(linkIndex, seriesTaskId) : [];
     const parentIds = linkedParentIds.filter(isVisibleLinkedId);
     const childIds = linkedChildIds.filter(isVisibleLinkedId);
     const hiddenLinkCount = (linkedParentIds.length - parentIds.length) + (linkedChildIds.length - childIds.length);
 
-    if (!task || !taskId) return null;
+    if (!task || !taskId || !seriesTaskId) return null;
 
     const handlePick = async (otherTaskId: string) => {
         if (!pickerDirection) return;
         setBusy(true);
-        const linked = await applyTaskLink(t, taskId, otherTaskId, pickerDirection, 'link');
+        const linked = await applyTaskLink(t, seriesTaskId, otherTaskId, pickerDirection, 'link');
         setBusy(false);
         if (linked) setPickerDirection(null);
     };
 
     const handleUnlink = async (direction: TaskLinkDirection, otherTaskId: string) => {
-        await applyTaskLink(t, taskId, otherTaskId, direction, 'unlink');
+        await applyTaskLink(t, seriesTaskId, otherTaskId, direction, 'unlink');
     };
 
     const handleCreateChild = async () => {
         const title = childTitle.trim();
         if (!title || busy) return;
         setBusy(true);
-        const created = await createLinkedTask(t, taskId, title, 'child');
+        const created = await createLinkedTask(t, seriesTaskId, title, 'child');
         setBusy(false);
         if (created) setChildTitle('');
     };
@@ -175,7 +178,7 @@ export function TaskLinksSection({ taskId, t }: TaskLinksSectionProps) {
             </div>
             {pickerDirection && (
                 <TaskLinkPickerDialog
-                    taskId={taskId}
+                    taskId={seriesTaskId}
                     direction={pickerDirection}
                     t={t}
                     busy={busy}

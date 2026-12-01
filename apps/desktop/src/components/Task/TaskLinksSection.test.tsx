@@ -81,6 +81,34 @@ describe('TaskLinksSection', () => {
         expect(screen.queryByText('No subtask linked')).not.toBeInTheDocument();
     });
 
+    it('shows a recurring series once in the chips', () => {
+        seedTasks([
+            makeTask({ id: 'parent-1', title: 'Ship release' }),
+            makeTask({
+                id: 'occ-done',
+                title: 'Weekly review (done)',
+                status: 'done',
+                createdAt: '2026-06-01T00:00:00.000Z',
+                updatedAt: '2026-06-01T00:00:00.000Z',
+                recurrence: { rule: 'weekly', seriesId: 'review-series' },
+                links: { parents: ['parent-1'], children: [] },
+            }),
+            makeTask({
+                id: 'occ-live',
+                title: 'Weekly review (live)',
+                createdAt: '2026-06-08T00:00:00.000Z',
+                updatedAt: '2026-06-08T00:00:00.000Z',
+                recurrence: { rule: 'weekly', seriesId: 'review-series' },
+                links: { parents: ['parent-1'], children: [] },
+            }),
+        ]);
+
+        render(<TaskLinksSection taskId="parent-1" t={t} />);
+
+        expect(screen.getByText('Weekly review (live)')).toBeInTheDocument();
+        expect(screen.queryByText('Weekly review (done)')).not.toBeInTheDocument();
+    });
+
     it('links a chosen task as a parent from both sides', async () => {
         seedTasks([
             makeTask({ id: 'child-1', title: 'Write changelog' }),
