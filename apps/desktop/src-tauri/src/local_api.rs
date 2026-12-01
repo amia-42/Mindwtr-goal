@@ -4513,6 +4513,7 @@ fn create_next_recurring_task_for_local_api(
             "dueReminderLeadMinutes",
             "startReminderLeadMinutes",
             "reminderPolicy",
+            "links",
         ],
     );
     if let Some(value) = next_start_time {

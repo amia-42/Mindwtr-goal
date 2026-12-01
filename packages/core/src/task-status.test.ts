@@ -193,3 +193,24 @@ describe('isTaskFinished / isTaskActionable pin the old hand-written predicates'
         expect(isTaskCompleted(createTask({ status: 'done' }))).toBe(true);
     });
 });
+
+describe('normalizeTaskForLoad hierarchy links', () => {
+    it('keeps stored links across repeated loads so a restart reloads the same edges', () => {
+        const task = createTask({
+            links: { parents: ['parent-1'], children: ['child-1', 'child-2'] },
+        });
+
+        const once = normalizeTaskForLoad(task, NOW_ISO);
+        expect(once.links).toEqual({ parents: ['parent-1'], children: ['child-1', 'child-2'] });
+        expect(normalizeTaskForLoad(once, NOW_ISO)).toBe(once);
+    });
+
+    it('drops self references and empty edge lists without inventing a links key', () => {
+        const selfLinked = normalizeTaskForLoad(createTask({
+            links: { parents: ['t1'], children: [] },
+        }), NOW_ISO);
+
+        expect(selfLinked.links).toBeUndefined();
+        expect(Object.keys(selfLinked)).not.toContain('links');
+    });
+});

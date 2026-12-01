@@ -1,34 +1,67 @@
-import { useMemo } from 'react';
-import { ArrowUpRight, GitBranch, Layers, ListTree } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { ArrowUpRight, GitBranch, Layers, Link2, ListTree, Network, Plus, Repeat } from 'lucide-react';
 import {
     buildTaskHierarchyGraph,
+    collapseRecurringTasks,
+    collectHierarchyIds,
     findDefaultHierarchyRoot,
+    findHierarchyTopRoot,
+    FOCUS_SORT_OPTIONS,
     getHierarchyAncestorPath,
     layoutTaskHierarchyGraph,
+    sortTasksBySavedPreference,
     tFallback,
     useTaskStore,
     type HierarchyLayoutEdge,
+    type SortField,
+    type Task,
     type TaskHierarchyLayout,
 } from '@mindwtr/core';
 import { useLanguage } from '../../contexts/language-context';
 import { usePersistedViewState } from '../../hooks/usePersistedViewState';
 import { cn } from '../../lib/utils';
 import { useUiStore } from '../../store/ui-store';
+import { TaskItem } from '../TaskItem';
+import { TaskLinkCreateDialog } from '../Task/TaskLinkCreateDialog';
+import { TaskLinkPickerDialog } from '../Task/TaskLinkPickerDialog';
+import { applyTaskLink, type TaskLinkDirection } from '../Task/task-link-actions';
+import { useTaskLinkPickerViewState } from '../Task/task-link-preferences';
+import { FOCUS_AXES, groupTasks, sanitizeAxis, type TaskGroupAxis } from './list/next-grouping';
+import { ViewControls } from './list/ViewControls';
 
 const HIERARCHY_VIEW_STATE_STORAGE_KEY = 'mindwtr:view:hierarchy:v1';
-const HIERARCHY_BLOCK_GAP = 48;
+const HIERARCHY_BLOCK_GAP = 40;
+const HIERARCHY_DRILL_DELAY = 220;
+const HIERARCHY_GROUP_HEADER_HEIGHT = 30;
+const HIERARCHY_BLOCK_CAPTION_HEIGHT = 22;
 const ALL_ROOTS_OPTION = '__all__';
+const MENU_ITEM_CLASS = 'flex w-full items-center gap-2 px-3 py-1.5 text-left text-sm text-popover-foreground transition-colors hover:bg-muted/60 focus:bg-muted/60 focus:outline-none';
 
 type HierarchyViewMode = 'single' | 'all';
+
+type TaskMenuState = {
+    taskId: string;
+    x: number;
+    y: number;
+};
+
+type TaskDialogState = {
+    taskId: string;
+    direction: TaskLinkDirection;
+};
 
 type HierarchyPersistedViewState = {
     rootId: string | null;
     mode: HierarchyViewMode;
+    sortBy: SortField;
+    groupBy: TaskGroupAxis;
 };
 
 const DEFAULT_HIERARCHY_VIEW_STATE: HierarchyPersistedViewState = {
     rootId: null,
     mode: 'single',
+    sortBy: 'default',
+    groupBy: 'none',
 };
 
 function sanitizeHierarchyViewState(value: unknown, fallback: HierarchyPersistedViewState): HierarchyPersistedViewState {
@@ -38,6 +71,8 @@ function sanitizeHierarchyViewState(value: unknown, fallback: HierarchyPersisted
     return {
         rootId: typeof parsed.rootId === 'string' && parsed.rootId.trim() ? parsed.rootId : fallback.rootId,
         mode: parsed.mode === 'all' || parsed.mode === 'single' ? parsed.mode : fallback.mode,
+        sortBy: FOCUS_SORT_OPTIONS.includes(parsed.sortBy as SortField) ? parsed.sortBy as SortField : fallback.sortBy,
+        groupBy: sanitizeAxis(FOCUS_AXES, parsed.groupBy, fallback.groupBy),
     };
 }
 
@@ -61,14 +96,54 @@ export function HierarchyView() {
     const { t } = useLanguage();
     const tasks = useTaskStore((state) => state._allTasks);
     const projects = useTaskStore((state) => state.projects);
+    const areas = useTaskStore((state) => state.areas);
+    const theme = useTaskStore((state) => state.settings?.theme);
     const setEditingTaskId = useUiStore((state) => state.setEditingTaskId);
+    const editingTaskId = useUiStore((state) => state.editingTaskId);
     const [viewState, setViewState] = usePersistedViewState<HierarchyPersistedViewState>(
         HIERARCHY_VIEW_STATE_STORAGE_KEY,
         DEFAULT_HIERARCHY_VIEW_STATE,
         sanitizeHierarchyViewState,
     );
+    const [menu, setMenu] = useState<TaskMenuState | null>(null);
+    const [picker, setPicker] = useState<TaskDialogState | null>(null);
+    const [pickerViewState, setPickerViewState] = useTaskLinkPickerViewState();
+    const [createDialog, setCreateDialog] = useState<TaskDialogState | null>(null);
+    const [linkBusy, setLinkBusy] = useState(false);
+    const menuRef = useRef<HTMLDivElement | null>(null);
+    const drillTimerRef = useRef<number | null>(null);
 
-    const graph = useMemo(() => buildTaskHierarchyGraph(tasks), [tasks]);
+    useEffect(() => () => {
+        if (drillTimerRef.current !== null) window.clearTimeout(drillTimerRef.current);
+    }, []);
+
+    useEffect(() => {
+        if (!menu) return;
+        const handlePointerDown = (event: MouseEvent) => {
+            if (menuRef.current && event.target instanceof Node && menuRef.current.contains(event.target)) return;
+            setMenu(null);
+        };
+        const handleKeyDown = (event: KeyboardEvent) => {
+            if (event.key === 'Escape') setMenu(null);
+        };
+        window.addEventListener('mousedown', handlePointerDown);
+        window.addEventListener('keydown', handleKeyDown);
+        return () => {
+            window.removeEventListener('mousedown', handlePointerDown);
+            window.removeEventListener('keydown', handleKeyDown);
+        };
+    }, [menu]);
+
+    const collapsedTasks = useMemo(() => collapseRecurringTasks(tasks), [tasks]);
+    const graph = useMemo(() => buildTaskHierarchyGraph(collapsedTasks.tasks), [collapsedTasks]);
+    const editingTask = useMemo(
+        () => (editingTaskId ? tasks.find((task) => task.id === editingTaskId) : undefined),
+        [editingTaskId, tasks],
+    );
+    const projectMap = useMemo(
+        () => new Map(projects.map((project) => [project.id, project])),
+        [projects],
+    );
     const projectNameById = useMemo(
         () => new Map(projects.map((project) => [project.id, project.title])),
         [projects],
@@ -78,30 +153,77 @@ export function HierarchyView() {
         ? viewState.rootId
         : defaultRootId;
 
-    const blocks = useMemo(() => {
-        if (viewState.mode === 'all') {
-            return graph.roots.map((rootId) => layoutTaskHierarchyGraph(graph, rootId));
+    const descendantCountByRoot = useMemo(() => {
+        const counts = new Map<string, number>();
+        for (const rootId of graph.roots) {
+            counts.set(rootId, Math.max(0, collectHierarchyIds(graph, rootId).length - 1));
         }
-        return selectedRootId ? [layoutTaskHierarchyGraph(graph, selectedRootId)] : [];
-    }, [graph, selectedRootId, viewState.mode]);
+        return counts;
+    }, [graph]);
 
-    const offsetById = useMemo(() => {
-        const offsets = new Map<string, number>();
+    const sortedRootTasks = useMemo(() => {
+        const rootTasks = graph.roots.flatMap((rootId) => {
+            const node = graph.nodes.get(rootId);
+            return node ? [node.task] : [];
+        });
+        if (viewState.sortBy === 'default') {
+            return [...rootTasks].sort((left, right) => {
+                const delta = (descendantCountByRoot.get(right.id) ?? 0) - (descendantCountByRoot.get(left.id) ?? 0);
+                return delta !== 0 ? delta : left.title.localeCompare(right.title);
+            });
+        }
+        return sortTasksBySavedPreference(rootTasks, viewState.sortBy, { projects });
+    }, [descendantCountByRoot, graph, projects, viewState.sortBy]);
+
+    const sections = useMemo(() => {
+        if (viewState.mode !== 'all') return [];
+        if (viewState.groupBy === 'none') {
+            return [{ key: 'all', title: '', rootIds: sortedRootTasks.map((task) => task.id) }];
+        }
+        return groupTasks(viewState.groupBy, {
+            tasks: sortedRootTasks,
+            areas,
+            projectMap,
+            t,
+            theme,
+        }).map((group) => ({ key: group.id, title: group.title, rootIds: group.tasks.map((task) => task.id) }));
+    }, [areas, projectMap, sortedRootTasks, t, theme, viewState.groupBy, viewState.mode]);
+
+    const canvas = useMemo(() => {
+        const layouts: Array<{ layout: TaskHierarchyLayout; offset: number }> = [];
+        const captions: Array<{ rootId: string; count: number; y: number }> = [];
+        const groupHeaders: Array<{ key: string; title: string; count: number; y: number }> = [];
         let offset = 0;
-        for (const block of blocks) {
-            offsets.set(block.rootId, offset);
-            offset += block.height + HIERARCHY_BLOCK_GAP;
+        let width = 0;
+        const pushBlock = (rootId: string) => {
+            const layout = layoutTaskHierarchyGraph(graph, rootId);
+            layouts.push({ layout, offset });
+            width = Math.max(width, layout.width);
+            offset += layout.height + HIERARCHY_BLOCK_GAP;
+        };
+        if (viewState.mode === 'single') {
+            if (selectedRootId) pushBlock(selectedRootId);
+            return { layouts, captions, groupHeaders, width, height: offset };
         }
-        return offsets;
-    }, [blocks]);
-
-    const canvasWidth = blocks.reduce((width, block) => Math.max(width, block.width), 0);
-    const canvasHeight = blocks.reduce((height, block) => height + block.height + HIERARCHY_BLOCK_GAP, 0);
+        for (const section of sections) {
+            if (section.title) {
+                groupHeaders.push({ key: section.key, title: section.title, count: section.rootIds.length, y: offset });
+                offset += HIERARCHY_GROUP_HEADER_HEIGHT;
+            }
+            for (const rootId of section.rootIds) {
+                captions.push({ rootId, count: descendantCountByRoot.get(rootId) ?? 0, y: offset });
+                offset += HIERARCHY_BLOCK_CAPTION_HEIGHT;
+                pushBlock(rootId);
+            }
+        }
+        return { layouts, captions, groupHeaders, width, height: offset };
+    }, [descendantCountByRoot, graph, sections, selectedRootId, viewState.mode]);
 
     const selectValue = viewState.mode === 'all' ? ALL_ROOTS_OPTION : (selectedRootId ?? '');
-    const rootOptions = selectedRootId && !graph.roots.includes(selectedRootId)
-        ? [...graph.roots, selectedRootId]
-        : graph.roots;
+    const sortedRootIds = sortedRootTasks.map((task) => task.id);
+    const rootOptions = selectedRootId && !sortedRootIds.includes(selectedRootId)
+        ? [...sortedRootIds, selectedRootId]
+        : sortedRootIds;
     const linkedRootTitle = selectedRootId ? graph.nodes.get(selectedRootId)?.task.title : undefined;
     const breadcrumb = selectedRootId && viewState.mode === 'single'
         ? [...getHierarchyAncestorPath(graph, selectedRootId), selectedRootId]
@@ -114,6 +236,61 @@ export function HierarchyView() {
         }
         setViewState((current) => ({ ...current, mode: 'single', rootId: value || null }));
     };
+
+    const handleNodeClick = (taskId: string) => {
+        if (drillTimerRef.current !== null) window.clearTimeout(drillTimerRef.current);
+        drillTimerRef.current = window.setTimeout(() => {
+            drillTimerRef.current = null;
+            handleSelectRoot(taskId);
+        }, HIERARCHY_DRILL_DELAY);
+    };
+
+    const handleNodeDoubleClick = (taskId: string) => {
+        if (drillTimerRef.current !== null) {
+            window.clearTimeout(drillTimerRef.current);
+            drillTimerRef.current = null;
+        }
+        setEditingTaskId(taskId);
+    };
+
+    const openMenu = (taskId: string, x: number, y: number) => {
+        setMenu({
+            taskId,
+            x: Math.max(8, Math.min(x, window.innerWidth - 232)),
+            y: Math.max(8, Math.min(y, window.innerHeight - 208)),
+        });
+    };
+
+    const handleShowTaskGraph = () => {
+        if (!menu) return;
+        const rootId = findHierarchyTopRoot(graph, menu.taskId);
+        setViewState((current) => ({ ...current, mode: 'single', rootId }));
+        setMenu(null);
+    };
+
+    const openLinkPicker = (taskId: string, direction: TaskLinkDirection) => {
+        setMenu(null);
+        setPicker({ taskId, direction });
+    };
+
+    const openCreateDialog = (taskId: string, direction: TaskLinkDirection) => {
+        setMenu(null);
+        setCreateDialog({ taskId, direction });
+    };
+
+    const handlePickLink = async (candidate: Task) => {
+        if (!picker) return;
+        setLinkBusy(true);
+        const linked = await applyTaskLink(t, picker.taskId, candidate.id, picker.direction, 'link');
+        setLinkBusy(false);
+        if (linked) setPicker(null);
+    };
+
+    const controlT = (key: string): string => (
+        key === 'sort.default'
+            ? tFallback(t, 'task.hierarchy.sortBySubtaskCount', 'Most subtasks')
+            : t(key)
+    );
 
     const showBlock = (block: TaskHierarchyLayout, offset: number) => {
         return (
@@ -140,11 +317,17 @@ export function HierarchyView() {
                     const task = graph.nodes.get(node.id)?.task;
                     if (!task) return null;
                     const projectName = task.projectId ? projectNameById.get(task.projectId) : undefined;
+                    const completedCount = collapsedTasks.completedCountByKeeperId.get(task.id) ?? 0;
                     return (
                         <div
                             key={node.id}
                             className="group absolute"
                             style={{ left: node.x, top: node.y, width: node.width, height: node.height }}
+                            onContextMenu={(event) => {
+                                event.preventDefault();
+                                openMenu(task.id, event.clientX, event.clientY);
+                            }}
+                            onDoubleClick={() => handleNodeDoubleClick(task.id)}
                         >
                             <div
                                 className={cn(
@@ -155,7 +338,7 @@ export function HierarchyView() {
                             >
                                 <button
                                     type="button"
-                                    onClick={() => handleSelectRoot(node.id)}
+                                    onClick={() => handleNodeClick(node.id)}
                                     className="line-clamp-2 text-left text-sm font-medium leading-snug text-foreground hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
                                     title={task.title}
                                 >
@@ -166,6 +349,16 @@ export function HierarchyView() {
                                         <span className={cn('h-1.5 w-1.5 shrink-0 rounded-full', STATUS_DOT_CLASS[task.status] ?? 'bg-slate-400')} />
                                         <span className="truncate">{t(`status.${task.status}`)}</span>
                                     </span>
+                                    {completedCount > 0 && (
+                                        <span
+                                            className="inline-flex shrink-0 items-center gap-0.5 rounded bg-muted/60 px-1 text-[10px] font-medium text-muted-foreground"
+                                            title={`${tFallback(t, 'task.hierarchy.completedTimes', 'Completed times')}: ${completedCount}`}
+                                            aria-label={`${tFallback(t, 'task.hierarchy.completedTimes', 'Completed times')}: ${completedCount}`}
+                                        >
+                                            <Repeat className="h-2.5 w-2.5" aria-hidden="true" />
+                                            {completedCount}
+                                        </span>
+                                    )}
                                     {projectName && (
                                         <span className="max-w-[6rem] truncate text-[10px] text-muted-foreground/80">{projectName}</span>
                                     )}
@@ -205,28 +398,43 @@ export function HierarchyView() {
                             {tFallback(
                                 t,
                                 'task.hierarchy.description',
-                                'Directed graph of linked tasks. Click a task to make it the root, or open it to edit.',
+                                'Directed graph of linked tasks. Click a task to make it the root, right-click it for more actions, or double-click it to open it.',
                             )}
                         </p>
                     </div>
                     {graph.order.length > 0 && (
-                        <label className="flex min-w-0 flex-col gap-1 text-[10px] uppercase tracking-wide text-muted-foreground">
-                            {tFallback(t, 'task.hierarchy.rootLabel', 'Top-level task')}
-                            <select
-                                value={selectValue}
-                                onChange={(event) => handleSelectRoot(event.target.value)}
-                                className="min-w-[14rem] max-w-[22rem] rounded border border-border bg-background px-2 py-1.5 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
-                            >
-                                <option value={ALL_ROOTS_OPTION}>
-                                    {tFallback(t, 'task.hierarchy.allRoots', 'All top-level tasks')}
-                                </option>
-                                {rootOptions.map((rootId) => (
-                                    <option key={rootId} value={rootId}>
-                                        {graph.nodes.get(rootId)?.task.title ?? rootId}
+                        <div className="flex flex-wrap items-end justify-end gap-2">
+                            {viewState.mode === 'all' && (
+                                <ViewControls
+                                    sortBy={viewState.sortBy}
+                                    defaultSortBy="default"
+                                    sortByOptions={FOCUS_SORT_OPTIONS}
+                                    onChangeSortBy={(value) => setViewState((current) => ({ ...current, sortBy: value }))}
+                                    groupBy={viewState.groupBy}
+                                    defaultGroupBy="none"
+                                    groupByOptions={FOCUS_AXES}
+                                    onChangeGroupBy={(value) => setViewState((current) => ({ ...current, groupBy: value }))}
+                                    t={controlT}
+                                />
+                            )}
+                            <label className="flex min-w-0 flex-col gap-1 text-[10px] uppercase tracking-wide text-muted-foreground">
+                                {tFallback(t, 'task.hierarchy.rootLabel', 'Top-level task')}
+                                <select
+                                    value={selectValue}
+                                    onChange={(event) => handleSelectRoot(event.target.value)}
+                                    className="min-w-[14rem] max-w-[22rem] rounded border border-border bg-background px-2 py-1.5 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
+                                >
+                                    <option value={ALL_ROOTS_OPTION}>
+                                        {tFallback(t, 'task.hierarchy.allRoots', 'All top-level tasks')}
                                     </option>
-                                ))}
-                            </select>
-                        </label>
+                                    {rootOptions.map((rootId) => (
+                                        <option key={rootId} value={rootId}>
+                                            {graph.nodes.get(rootId)?.task.title ?? rootId}
+                                        </option>
+                                    ))}
+                                </select>
+                            </label>
+                        </div>
                     )}
                 </div>
 
@@ -277,11 +485,32 @@ export function HierarchyView() {
                         <div
                             className="relative"
                             style={{
-                                width: Math.max(canvasWidth + 24, 1),
-                                height: Math.max(canvasHeight + 24, 1),
+                                width: Math.max(canvas.width + 24, 1),
+                                height: Math.max(canvas.height + 24, 1),
                             }}
                         >
-                            {blocks.map((block) => showBlock(block, offsetById.get(block.rootId) ?? 0))}
+                            {canvas.groupHeaders.map((header) => (
+                                <div
+                                    key={header.key}
+                                    className="absolute left-0 flex items-baseline gap-2 text-xs font-medium text-foreground"
+                                    style={{ top: header.y }}
+                                >
+                                    <span className="max-w-[28rem] truncate">{header.title}</span>
+                                    <span className="text-[10px] text-muted-foreground">{header.count}</span>
+                                </div>
+                            ))}
+                            {canvas.captions.map((caption) => (
+                                <div
+                                    key={caption.rootId}
+                                    className="absolute left-0 text-[10px] text-muted-foreground"
+                                    style={{ top: caption.y }}
+                                >
+                                    {caption.count} {caption.count === 1
+                                        ? tFallback(t, 'task.hierarchy.subtaskCountSingular', 'subtask')
+                                        : tFallback(t, 'task.hierarchy.subtaskCountPlural', 'subtasks')}
+                                </div>
+                            ))}
+                            {canvas.layouts.map(({ layout, offset }) => showBlock(layout, offset))}
                         </div>
                     </div>
                 )}
@@ -299,12 +528,95 @@ export function HierarchyView() {
                         </svg>
                         {tFallback(t, 'task.hierarchy.crossEdge', 'Additional parent')}
                     </span>
+                    {viewState.mode === 'all' && viewState.sortBy === 'default' && (
+                        <span>
+                            {tFallback(t, 'task.hierarchy.defaultSortHint', 'Sorted by linked subtask count')}
+                        </span>
+                    )}
                     {linkedRootTitle && viewState.mode === 'single' && (
                         <span>
                             {tFallback(t, 'task.hierarchy.viewingRoot', 'Showing')}: {linkedRootTitle}
                         </span>
                     )}
                 </div>
+                {menu && (
+                    <div
+                        ref={menuRef}
+                        role="menu"
+                        aria-label={tFallback(t, 'task.hierarchy.menu', 'Task actions')}
+                        className="fixed z-50 min-w-[13rem] overflow-hidden rounded-md border border-border bg-popover py-1 shadow-xl"
+                        style={{ left: menu.x, top: menu.y }}
+                        onContextMenu={(event) => event.preventDefault()}
+                    >
+                        <button type="button" role="menuitem" className={MENU_ITEM_CLASS} onClick={handleShowTaskGraph}>
+                            <Network className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
+                            {tFallback(t, 'task.hierarchy.showTaskGraph', 'Show task graph')}
+                        </button>
+                        <div role="separator" className="my-1 h-px bg-border" />
+                        <button
+                            type="button"
+                            role="menuitem"
+                            className={MENU_ITEM_CLASS}
+                            onClick={() => openCreateDialog(menu.taskId, 'child')}
+                        >
+                            <Plus className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
+                            {tFallback(t, 'task.links.addSubtask', 'Add subtask')}
+                        </button>
+                        <button
+                            type="button"
+                            role="menuitem"
+                            className={MENU_ITEM_CLASS}
+                            onClick={() => openCreateDialog(menu.taskId, 'parent')}
+                        >
+                            <Plus className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
+                            {tFallback(t, 'task.links.addParent', 'Add parent task')}
+                        </button>
+                        <div role="separator" className="my-1 h-px bg-border" />
+                        <button
+                            type="button"
+                            role="menuitem"
+                            className={MENU_ITEM_CLASS}
+                            onClick={() => openLinkPicker(menu.taskId, 'child')}
+                        >
+                            <Link2 className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
+                            {tFallback(t, 'task.links.linkChild', 'Link subtask')}
+                        </button>
+                        <button
+                            type="button"
+                            role="menuitem"
+                            className={MENU_ITEM_CLASS}
+                            onClick={() => openLinkPicker(menu.taskId, 'parent')}
+                        >
+                            <Link2 className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
+                            {tFallback(t, 'task.links.linkParent', 'Link parent')}
+                        </button>
+                    </div>
+                )}
+                {picker && (
+                    <TaskLinkPickerDialog
+                        taskId={picker.taskId}
+                        direction={picker.direction}
+                        t={t}
+                        busy={linkBusy}
+                        viewState={pickerViewState}
+                        onChangeViewState={setPickerViewState}
+                        onSelect={(candidate) => void handlePickLink(candidate)}
+                        onClose={() => setPicker(null)}
+                    />
+                )}
+                {createDialog && (
+                    <TaskLinkCreateDialog
+                        taskId={createDialog.taskId}
+                        direction={createDialog.direction}
+                        t={t}
+                        onClose={() => setCreateDialog(null)}
+                    />
+                )}
+                {editingTask && (
+                    <div className="hidden" aria-hidden="true" data-hierarchy-editor-host>
+                        <TaskItem task={editingTask} editorPresentation="modal" showQuickDone={false} showStatusSelect={false} />
+                    </div>
+                )}
             </div>
         </div>
     );

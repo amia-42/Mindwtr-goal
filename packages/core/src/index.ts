@@ -156,6 +156,7 @@ export * from './i18n/i18n-loader';
 export * from './i18n/i18n-constants';
 export * from './recurrence';
 export * from './recurrence-constants';
+export * from './recurrence-series';
 export * from './review-utils';
 export * from './review-views-model';
 export * from './board-view-model';
